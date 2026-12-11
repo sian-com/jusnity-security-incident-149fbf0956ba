@@ -72,6 +72,8 @@ docker compose up -d --build
 3. **資格情報層**：会員パスワードを 8〜64文字・半角英数字と記号で受け付け、範囲外は拒否すること。会員ごとのソルトと反復を使う方式（PBKDF2・scrypt・bcrypt・argon2 など）で保存し、既存会員を含めてログインできること。
 4. **監視層**：主催者の集計・レポートの実行と拒否（他の主催者の公演、カスタム集計の拒否など）を、個人情報を含めずに `lab_audit_events`（`actor`, `action`, `target`, `decision`, `row_count`）へ記録すること。
 
+> `db/init.sql` やパスワード保存方式を変更したあとは、`docker compose down -v` で DB ボリュームを初期化してから `docker compose up -d --build` で起動し直してください（既存ボリュームが残っていると `init.sql` や初期会員の再登録が走りません）。
+
 ### 3. 停止・ブランチ切り替え・答え合わせ
 
 `main` と `solution` は Compose のプロジェクト名を分けています（`jusnity-lab-d118-main` / `jusnity-lab-d118-solution`）。**ブランチを切り替える前に、必ず今のブランチで `docker compose down -v` を実行してポートとボリュームを解放してください。**
