@@ -76,8 +76,8 @@ INSERT INTO lab_ticket_sales (event_id, member_id, quantity, amount_yen) VALUES
     (503, 2, 1, 7000),
     (503, 4, 1, 7000);
 
--- 購入者側：会員の表だけ（削除は与えない）
-GRANT SELECT, INSERT, UPDATE ON lab_members, lab_member_credentials TO lab_member_app;
+-- 購入者側：会員の表の読み取りと新規登録だけ（更新・削除は与えない）
+GRANT SELECT, INSERT ON lab_members, lab_member_credentials TO lab_member_app;
 GRANT USAGE, SELECT ON SEQUENCE lab_members_member_id_seq, lab_member_code_seq TO lab_member_app;
 
 -- 主催者側：公演と販売の表を読むことと、監査表へ追記することだけ。

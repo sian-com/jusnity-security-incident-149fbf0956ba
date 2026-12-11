@@ -6,7 +6,6 @@
 """
 import hashlib
 import hmac
-import json
 import os
 import re
 import secrets
@@ -38,8 +37,8 @@ SEED_PASSWORDS = {
 app = FastAPI(title="lab ticketing demo", docs_url=None, redoc_url=None, openapi_url=None)
 
 
-def db():
-    return psycopg.connect(DB_URL, row_factory=dict_row, autocommit=True)
+def db(autocommit: bool = True):
+    return psycopg.connect(DB_URL, row_factory=dict_row, autocommit=autocommit)
 
 
 def to_jsonable(v):
@@ -61,9 +60,11 @@ def audit(actor: str, action: str, target: str, decision: str, row_count: int = 
 
 def organizer_of(authorization: str | None) -> str:
     if not authorization or not authorization.startswith("Bearer "):
+        audit("anonymous", "authenticate", "organizer_api", "deny")
         raise HTTPException(status_code=401, detail="authentication_required")
     org = ORGANIZER_TOKENS.get(authorization[len("Bearer "):].strip())
     if not org:
+        audit("anonymous", "authenticate", "organizer_api", "deny")
         raise HTTPException(status_code=401, detail="authentication_required")
     return org
 
@@ -73,7 +74,8 @@ def organizer_of(authorization: str | None) -> str:
 # ---------------------------------------------------------------------------
 # 修正：8〜64文字。半角英字・数字に加えて記号（空白を除く ASCII 印字可能文字）を受け付ける
 PASSWORD_RULE = re.compile(r"^[\x21-\x7e]{8,64}$")
-PBKDF2_ITERATIONS = 210_000
+PBKDF2_ITERATIONS = 600_000
+DUMMY_HASH = f"pbkdf2_sha256${PBKDF2_ITERATIONS}${'00' * 16}${'00' * 32}"
 
 
 def hash_password(password: str) -> str:
@@ -156,7 +158,7 @@ if COMPONENT == "member":
             raise HTTPException(status_code=400, detail="password_policy")
         if "@" not in body.email or len(body.email) > 200 or not body.full_name.strip():
             raise HTTPException(status_code=400, detail="invalid_input")
-        with db() as conn:
+        with db(autocommit=False) as conn:
             try:
                 row = conn.execute(
                     "INSERT INTO lab_members (member_code, full_name, email, phone, address) "
@@ -180,7 +182,9 @@ if COMPONENT == "member":
                 "WHERE m.email = %s",
                 (body.email.strip().lower(),),
             ).fetchone()
-        if not row or not verify_password(body.password, row["password_hash"]):
+        stored = row["password_hash"] if row else DUMMY_HASH
+        verified = verify_password(body.password, stored)
+        if not row or not verified:
             raise HTTPException(status_code=401, detail="invalid_credentials")
         return {"ok": True}
 
