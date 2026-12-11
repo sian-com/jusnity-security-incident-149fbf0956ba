@@ -1,4 +1,4 @@
-name: jusnity-lab-d118-main
+name: jusnity-lab-d118-solution
 
 services:
   db:
@@ -14,6 +14,8 @@ services:
       interval: 2s
       timeout: 3s
       retries: 20
+    networks:
+      - backend
 
   # 主催者向けポータル（事業者向けサービス）
   organizer_api:
@@ -24,6 +26,9 @@ services:
     depends_on:
       db:
         condition: service_healthy
+    networks:
+      - frontend
+      - backend
 
   # 購入者向け会員サービス（利用者向けサービス）
   member_api:
@@ -34,6 +39,9 @@ services:
     depends_on:
       db:
         condition: service_healthy
+    networks:
+      - frontend
+      - backend
 
   gateway:
     image: nginx:1.27-alpine
@@ -44,3 +52,11 @@ services:
       - member_api
     ports:
       - "127.0.0.1:${LAB_PORT:-23000}:8080"
+    networks:
+      - frontend
+
+networks:
+  frontend:
+  # DB はアプリからだけ届く内部ネットワークに置く（ホストへポートを出さない）
+  backend:
+    internal: true

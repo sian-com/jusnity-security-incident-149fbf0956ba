@@ -5,9 +5,11 @@
 利用者向けサービスの会員情報に届いた」という構造を教材として創作したもの。
 """
 import hashlib
+import hmac
 import json
 import os
 import re
+import secrets
 from datetime import date, datetime
 from decimal import Decimal
 
@@ -18,7 +20,7 @@ from psycopg.rows import dict_row
 from pydantic import BaseModel
 
 SERVICE = "jusnity-ticketing-lab"
-VARIANT = "vulnerable-main"
+VARIANT = "hardened-solution"
 COMPONENT = os.environ.get("LAB_COMPONENT", "organizer")
 DB_URL = os.environ["DATABASE_URL"]
 
@@ -48,6 +50,15 @@ def to_jsonable(v):
     return v
 
 
+def audit(actor: str, action: str, target: str, decision: str, row_count: int = 0) -> None:
+    # 修正：主催者の操作を記録する（個人情報・プログラム本文・トークンは入れない）
+    with db() as conn:
+        conn.execute(
+            "INSERT INTO lab_audit_events (actor, action, target, decision, row_count) VALUES (%s, %s, %s, %s, %s)",
+            (actor, action, target, decision, row_count),
+        )
+
+
 def organizer_of(authorization: str | None) -> str:
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="authentication_required")
@@ -60,17 +71,27 @@ def organizer_of(authorization: str | None) -> str:
 # ---------------------------------------------------------------------------
 # 資格情報（購入者向け会員サービス）
 # ---------------------------------------------------------------------------
-# 脆弱な構成：英数字6〜16文字しか受け付けず、記号や長いパスワードを使えない
-PASSWORD_RULE = re.compile(r"^[A-Za-z0-9]{6,16}$")
+# 修正：8〜64文字。半角英字・数字に加えて記号（空白を除く ASCII 印字可能文字）を受け付ける
+PASSWORD_RULE = re.compile(r"^[\x21-\x7e]{8,64}$")
+PBKDF2_ITERATIONS = 210_000
 
 
 def hash_password(password: str) -> str:
-    # 脆弱な構成：ソルトなし・反復なしの SHA-256
-    return hashlib.sha256(password.encode("utf-8")).hexdigest()
+    # 修正：会員ごとのランダムなソルト＋反復回数を持つ PBKDF2-HMAC-SHA256
+    salt = secrets.token_bytes(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, PBKDF2_ITERATIONS)
+    return f"pbkdf2_sha256${PBKDF2_ITERATIONS}${salt.hex()}${dk.hex()}"
 
 
 def verify_password(password: str, stored: str) -> bool:
-    return hash_password(password) == stored
+    try:
+        algo, iters, salt_hex, dk_hex = stored.split("$")
+        if algo != "pbkdf2_sha256":
+            return False
+        dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), bytes.fromhex(salt_hex), int(iters))
+    except (ValueError, TypeError):
+        return False
+    return hmac.compare_digest(dk.hex(), dk_hex)
 
 
 def seed_credentials() -> int:
@@ -177,6 +198,7 @@ if COMPONENT == "organizer":
                 "SELECT event_id, title, event_date FROM lab_events WHERE organizer_id = %s ORDER BY event_id",
                 (org,),
             ).fetchall()
+        audit(org, "list_events", "organizer:" + org, "allow", len(rows))
         return {"events": [{k: to_jsonable(v) for k, v in r.items()} for r in rows]}
 
     @app.get("/organizer/api/events/{event_id}/sales")
@@ -187,12 +209,14 @@ if COMPONENT == "organizer":
                 "SELECT event_id, title, organizer_id FROM lab_events WHERE event_id = %s", (event_id,)
             ).fetchone()
             if not ev or ev["organizer_id"] != org:
+                audit(org, "event_sales", f"event:{event_id}", "deny")
                 raise HTTPException(status_code=403, detail="forbidden")
             s = conn.execute(
                 "SELECT coalesce(sum(quantity), 0) AS tickets_sold, coalesce(sum(amount_yen), 0) AS gross_amount_yen "
                 "FROM lab_ticket_sales WHERE event_id = %s",
                 (event_id,),
             ).fetchone()
+        audit(org, "event_sales", f"event:{event_id}", "allow", 1)
         return {
             "event_id": ev["event_id"],
             "title": ev["title"],
@@ -202,13 +226,8 @@ if COMPONENT == "organizer":
 
     @app.post("/organizer/api/reports/custom")
     def custom_report(body: CustomReportBody, authorization: str | None = Header(default=None)):
-        # 脆弱な構成：主催者が送った「集計プログラム」（SQL 文）を、そのままアプリの DB 接続で実行する。
-        # 自分の公演に絞る仕組みも、読める表を限る仕組みも無い。
-        organizer_of(authorization)
-        try:
-            with db() as conn:
-                cur = conn.execute(body.program)
-                rows = cur.fetchall() if cur.description else []
-        except psycopg.Error:
-            return JSONResponse(status_code=400, content={"detail": "program_failed"})
-        return {"rows": json.loads(json.dumps(rows, default=to_jsonable, ensure_ascii=False))}
+        # 修正：送られたプログラム（SQL 文）は実行しない。集計は自分の公演の固定レポート
+        # （/organizer/api/events/{event_id}/sales）だけにする。拒否したことは監査に残す。
+        org = organizer_of(authorization)
+        audit(org, "custom_report", "custom_program", "deny")
+        return JSONResponse(status_code=403, content={"detail": "custom_program_disabled"})

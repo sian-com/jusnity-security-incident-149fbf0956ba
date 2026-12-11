@@ -1,9 +1,13 @@
 -- 教材用の架空データ。実在の人物・会社・サービスとは関係ありません。
--- 脆弱な構成：主催者向けポータルと購入者向け会員サービスが同じ DB を使い、
--- 主催者側のアプリ接続ロールが SUPERUSER（会員表まで何でも読める）になっている。
+-- 修正済みの構成：主催者側と購入者側で DB ロールを分け、どちらも非スーパーユーザーにする。
+-- 主催者側のロールは主催者の業務に要る表だけ、購入者側のロールは会員の表だけを扱える。
 
-CREATE ROLE lab_organizer_app LOGIN SUPERUSER PASSWORD 'lab_org_demo_pass';
-CREATE ROLE lab_member_app LOGIN PASSWORD 'lab_member_demo_pass';
+CREATE ROLE lab_organizer_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD 'lab_org_demo_pass';
+CREATE ROLE lab_member_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD 'lab_member_demo_pass';
+
+REVOKE ALL ON DATABASE lab_ticketing FROM PUBLIC;
+GRANT CONNECT ON DATABASE lab_ticketing TO lab_organizer_app, lab_member_app;
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 
 -- 購入者向け会員サービスの表
 CREATE SEQUENCE lab_member_code_seq START 5;
@@ -43,7 +47,7 @@ CREATE TABLE lab_ticket_sales (
     sold_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- 監視・監査用の表（脆弱な構成では、どのアプリも書き込まない）
+-- 監視・監査用の表（主催者側アプリが操作の許可・拒否を追記する）
 CREATE TABLE lab_audit_events (
     audit_id   BIGSERIAL PRIMARY KEY,
     actor      TEXT NOT NULL,
@@ -72,5 +76,13 @@ INSERT INTO lab_ticket_sales (event_id, member_id, quantity, amount_yen) VALUES
     (503, 2, 1, 7000),
     (503, 4, 1, 7000);
 
+-- 購入者側：会員の表だけ（削除は与えない）
 GRANT SELECT, INSERT, UPDATE ON lab_members, lab_member_credentials TO lab_member_app;
 GRANT USAGE, SELECT ON SEQUENCE lab_members_member_id_seq, lab_member_code_seq TO lab_member_app;
+
+-- 主催者側：公演と販売の表を読むことと、監査表へ追記することだけ。
+-- 会員表・資格情報表には何の権限も与えない（読むと SQLSTATE 42501）。
+-- 監査表は追記だけで、読み取り・書き換え・削除はできない。
+GRANT SELECT ON lab_events, lab_ticket_sales TO lab_organizer_app;
+GRANT INSERT ON lab_audit_events TO lab_organizer_app;
+GRANT USAGE ON SEQUENCE lab_audit_events_audit_id_seq TO lab_organizer_app;
